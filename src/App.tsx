@@ -17,7 +17,7 @@ function GithubIcon() {
 export default function App() {
   const [query, setQuery] = useState('');
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
-  const [rpcSelected, setRpcSelected] = useState(false);
+  const [selectedRpcId, setSelectedRpcId] = useState<string | null>(null);
   const [positions, setPositions] = useState<Positions>({});
   const [focusSignal, setFocusSignal] = useState(0);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -30,14 +30,14 @@ export default function App() {
 
   const selectTable = useCallback((tableId: string | null, focus = false) => {
     setSelectedTableId(tableId);
-    setRpcSelected(false);
+    setSelectedRpcId(null);
     setDetailOpen(tableId !== null);
     if (tableId && focus) setFocusSignal((value) => value + 1);
   }, []);
 
-  const selectRpc = useCallback(() => {
+  const selectRpc = useCallback((rpcId: string) => {
     setSelectedTableId(null);
-    setRpcSelected(true);
+    setSelectedRpcId(rpcId);
     setDetailOpen(true);
   }, []);
 
@@ -72,7 +72,7 @@ export default function App() {
           className="brand"
           onClick={() => {
             setSelectedTableId(null);
-            setRpcSelected(false);
+            setSelectedRpcId(null);
             setDetailOpen(true);
           }}
           type="button"
@@ -115,8 +115,9 @@ export default function App() {
         <span aria-hidden="true">i</span>
         <p>
           <strong>저장소 마이그레이션 기준</strong>
-          <code>supabase/migrations/0001–0010.sql</code> clean-install 결과이며,
-          {schemaSnapshot.remoteVerifiedAt} 원격 Production main(version {schemaSnapshot.remoteMigrationVersion} · 커밋 {schemaSnapshot.sourceCommit})과 일치를 확인했습니다.
+          <code>supabase/migrations/{schemaSnapshot.migrationRange}.sql</code> clean-install 결과입니다.
+          원격 Production main의 최신 migration은 version {schemaSnapshot.remote.latestMigration.version}({schemaSnapshot.remote.latestMigration.checkedAt} 확인)입니다.
+          컬럼·정책 단위 대사는 {schemaSnapshot.remote.lastObjectReconciliation.verifiedAt}에 {schemaSnapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 한 것이 마지막입니다.
         </p>
       </div>
 
@@ -127,7 +128,7 @@ export default function App() {
           onSelectRpc={selectRpc}
           onSelectTable={(tableId) => selectTable(tableId, true)}
           query={query}
-          rpcSelected={rpcSelected}
+          selectedRpcId={selectedRpcId}
           selectedTableId={selectedTableId}
           snapshot={schemaSnapshot}
         />
@@ -146,7 +147,7 @@ export default function App() {
           onSelectTable={(tableId) => selectTable(tableId, true)}
           open={detailOpen}
           position={selectedTableId ? positions[selectedTableId] : undefined}
-          rpcSelected={rpcSelected}
+          selectedRpcId={selectedRpcId}
           snapshot={schemaSnapshot}
           table={selectedTable}
         />

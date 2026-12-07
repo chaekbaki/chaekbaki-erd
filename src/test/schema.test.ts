@@ -3,7 +3,7 @@ import { publicTables, schemaSnapshot, tableById } from '../schema';
 import { createFallbackLayout } from '../lib/layout';
 
 describe('migration-defined schema snapshot', () => {
-  it('contains exactly the six public tables created by migrations 0001-0010', () => {
+  it('contains exactly the six public tables created by migrations 0001-0013', () => {
     expect(publicTables.map((table) => table.name).sort()).toEqual([
       'book_journeys',
       'books',
@@ -14,12 +14,12 @@ describe('migration-defined schema snapshot', () => {
     ]);
   });
 
-  it('contains all 50 public columns after the clean install', () => {
+  it('contains all 52 public columns after the clean install', () => {
     const columnCount = publicTables.reduce(
       (count, table) => count + table.columns.length,
       0,
     );
-    expect(columnCount).toBe(50);
+    expect(columnCount).toBe(52);
   });
 
   it('shows auth.users only as an external reference', () => {
@@ -87,23 +87,95 @@ describe('migration-defined schema snapshot', () => {
     }
   });
 
-  it('documents complete_exchange as the only current RPC', () => {
-    expect(schemaSnapshot.rpcs).toHaveLength(1);
-    expect(schemaSnapshot.rpcs[0].signature).toBe(
-      'public.complete_exchange(p_request_id uuid) → void',
-    );
-    expect(schemaSnapshot.rpcs[0].notes.join(' ')).toContain('exchange_reviews');
-    expect(schemaSnapshot.rpcs[0].security.join(' ')).toContain('현재 소유자');
-    expect(schemaSnapshot.rpcs[0].risks).toHaveLength(2);
+  it('documents the six RPCs defined by migrations 0008-0013', () => {
+    expect(schemaSnapshot.rpcs.map((rpc) => rpc.signature)).toEqual([
+      'public.register_book(p_isbn text, p_title text, p_author text, p_publisher text, p_cover_url text, p_neighborhood_id text, p_condition_grade text, p_short_review text) → void',
+      'public.accept_exchange_request(p_request_id uuid, p_selected_book_id uuid) → void',
+      'public.reject_exchange_request(p_request_id uuid) → void',
+      'public.complete_exchange(p_request_id uuid) → text',
+      'public.withdraw_exchange_request(p_request_id uuid) → void',
+      'public.cancel_exchange(p_request_id uuid) → void',
+    ]);
+    expect(new Set(schemaSnapshot.rpcs.map((rpc) => rpc.id)).size).toBe(6);
+
+    for (const rpc of schemaSnapshot.rpcs) {
+      expect(rpc.id, rpc.id).toBe(`public.${rpc.name}`);
+      expect(rpc.security, rpc.id).toContain('SECURITY DEFINER, search_path를 빈 값으로 고정');
+      expect(rpc.security, rpc.id).toContain('authenticated 역할만 EXECUTE 가능');
+      expect(rpc.errorCodes[0], rpc.id).toEqual({ sqlstate: '28000', meaning: '세션 없음' });
+      expect(rpc.preconditions.length, rpc.id).toBeGreaterThan(0);
+      expect(rpc.transactionSteps.length, rpc.id).toBeGreaterThan(0);
+    }
   });
 
-  it('records the one-off remote verification of migration 0010', () => {
-    expect(schemaSnapshot.migrationRange).toBe('0001–0010');
-    expect(schemaSnapshot.generatedFrom).toHaveLength(10);
-    expect(schemaSnapshot.remoteVerified).toBe(true);
-    expect(schemaSnapshot.remoteVerifiedAt).toBe('2026-08-14');
-    expect(schemaSnapshot.remoteMigrationVersion).toBe('20260814075500');
-    expect(schemaSnapshot.sourceCommit).toBe('1c1c592');
+  it('uses the SQLSTATE meanings declared in each migration', () => {
+    const codes = (rpcId: string) =>
+      schemaSnapshot.rpcs
+        .find((rpc) => rpc.id === rpcId)
+        ?.errorCodes.map((error) => error.sqlstate);
+
+    expect(codes('public.register_book')).toEqual(['28000', '22023']);
+    expect(codes('public.accept_exchange_request')).toEqual(['28000', 'P0002', '55000', '55006', '40001']);
+    expect(codes('public.reject_exchange_request')).toEqual(['28000', 'P0002']);
+    expect(codes('public.complete_exchange')).toEqual(['28000', 'P0002', '55000', '23000', '40001']);
+    expect(codes('public.withdraw_exchange_request')).toEqual(['28000', 'P0002', '55000']);
+    expect(codes('public.cancel_exchange')).toEqual(['28000', 'P0002', '55000', '23000']);
+  });
+
+  it('describes two-sided completion from migration 0013', () => {
+    const completeExchange = schemaSnapshot.rpcs.find((rpc) => rpc.id === 'public.complete_exchange');
+
+    expect(completeExchange?.migrationFile).toContain('0013_exchange_two_sided_completion.sql');
+    expect(completeExchange?.transactionSteps.join(' ')).toContain("'in_progress'를 반환");
+    expect(completeExchange?.preconditions.join(' ')).toContain('exchanging');
+    expect(completeExchange?.notes.join(' ')).toContain('exchange_reviews');
+  });
+
+  it('records the remote migration version without claiming object-level reconciliation', () => {
+    expect(schemaSnapshot.migrationRange).toBe('0001–0013');
+    expect(schemaSnapshot.generatedFrom).toHaveLength(13);
+    expect(schemaSnapshot.generatedFrom.at(-1)).toBe('0013_exchange_two_sided_completion.sql');
+    expect(schemaSnapshot.sourceCommit).toBe('64da2de');
+    expect(schemaSnapshot.remote.latestMigration).toMatchObject({
+      version: '20261207120000',
+      name: 'exchange_two_sided_completion',
+      checkedAt: '2026-12-07',
+    });
+    expect(schemaSnapshot.remote.objectsReconciled).toBe(false);
+    expect(schemaSnapshot.remote.lastObjectReconciliation).toEqual({
+      verifiedAt: '2026-08-14',
+      migrationRange: '0001–0010',
+      remoteMigrationVersion: '20260814075500',
+      sourceCommit: '1c1c592',
+    });
+  });
+
+  it('reflects the exchange state and completion columns from migration 0013', () => {
+    const exchangeRequests = tableById.get('public.exchange_requests');
+    const column = (name: string) =>
+      exchangeRequests?.columns.find((candidate) => candidate.name === name);
+
+    expect(column('status')?.checks).toEqual([
+      "status in ('requested', 'in_progress', 'completed', 'rejected', 'canceled')",
+    ]);
+    for (const name of ['requester_completed_at', 'receiver_completed_at']) {
+      expect(column(name), name).toMatchObject({ type: 'timestamptz', nullable: true });
+      expect(column(name)?.defaultValue, name).toBeUndefined();
+    }
+    expect(exchangeRequests?.checks).toContain(
+      "status not in ('in_progress', 'completed') or selected_book_id is not null",
+    );
+    expect(exchangeRequests?.checks?.some((check) => check.startsWith('completion_marks:'))).toBe(true);
+    expect(exchangeRequests?.migrationFiles).toContain('0013_exchange_two_sided_completion.sql');
+  });
+
+  it('adds the exchanging book status from migration 0012', () => {
+    const userBooks = tableById.get('public.user_books');
+
+    expect(userBooks?.columns.find((column) => column.name === 'status')?.checks).toEqual([
+      "status in ('traveling', 'exchanging', 'resting', 'ended')",
+    ]);
+    expect(userBooks?.migrationFiles).toContain('0012_accept_reject_exchange_rpc.sql');
   });
 
   it('shows the least-privilege changes from migration 0010', () => {

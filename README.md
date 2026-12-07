@@ -4,27 +4,46 @@
 
 ## 스키마 기준
 
-화면의 원본은 `chaekbaki/supabase/migrations/0001~0010.sql`을 빈 PostgreSQL/Supabase 환경에 순서대로 적용했을 때의 결과입니다.
+화면의 원본은 `chaekbaki/supabase/migrations/0001~0013.sql`을 빈 PostgreSQL/Supabase 환경에 순서대로 적용했을 때의 결과입니다. 스냅샷을 옮겨 온 chaekbaki 커밋은 `64da2de`입니다.
 
 - public 테이블 6개: `profiles`, `books`, `user_books`, `neighborhoods`, `exchange_requests`, `book_journeys`
+- public 컬럼 52개, FK 12개
 - 외부 참조 1개: Supabase가 관리하는 `auth.users`
-- RPC 1개: `public.complete_exchange(uuid)`
+- RPC 6개: `register_book`, `accept_exchange_request`, `reject_exchange_request`, `complete_exchange`, `withdraw_exchange_request`, `cancel_exchange`
 - `exchange_reviews`는 현재 마이그레이션에 없으므로 테이블로 표시하지 않습니다.
-- `user_books.is_visible`은 `0009` 기준으로 포함합니다.
-- `0010`의 교환 INSERT/UPDATE 차단, 완료 RPC 소유권 검증, 프로필 신뢰 필드와 hard delete 권한 제한을 표시합니다.
 
-`books`의 인증 사용자 INSERT와 `neighborhoods`의 인증 사용자 INSERT/UPDATE는 기존 앱 호환을 위해 남아 있습니다. 화면의 권한 설명은 보안 보증이 아니라 migration에 선언된 현재 경계를 그대로 보여줍니다.
+`0011`~`0013`에서 바뀐 내용은 다음과 같습니다.
+
+- `0011`: 책 등록을 `register_book` RPC 한 번으로 묶어 `books`, `user_books`, `registered` 여정을 함께 기록합니다.
+- `0012`: `user_books.status`에 `exchanging`을 추가하고 수락·거절 RPC를 만듭니다.
+- `0013`: 교환 상태에서 `selected`, `requester_confirmed`를 빼고 수락하면 바로 `in_progress`로 넘깁니다. `exchange_requests`에 `requester_completed_at`, `receiver_completed_at`과 완료 기록 CHECK를 더합니다. `complete_exchange`는 두 사람이 모두 눌러야 끝나고 `text`를 돌려줍니다. 요청 거두기와 교환 취소 RPC를 새로 만듭니다.
+
+`0011`~`0013`은 테이블 권한과 RLS 정책을 바꾸지 않았습니다. `user_books` 직접 INSERT 정책도 그대로라서 `register_book`을 거치지 않는 등록 경로가 남아 있습니다. `books`의 인증 사용자 INSERT와 `neighborhoods`의 인증 사용자 INSERT/UPDATE도 기존 앱 호환을 위해 남아 있습니다. 화면의 권한 설명은 보안 보증이 아니라 migration에 선언된 현재 경계를 그대로 보여 줍니다.
 
 ## 원격 대사 상태
 
-2026-08-14에 원격 Supabase Production `main`과 이 스냅샷을 대사했고, `0010`까지 적용된 상태와 일치함을 확인했습니다.
+원격 Supabase Production `main`에는 `0013`까지 적용됐습니다. 사용자가 2026-12-07에 SQL Editor에서 저장소의 `0013` 파일을 그대로 한 트랜잭션으로 실행했고, `schema_migrations` 최신 행으로 확인했습니다.
 
-- 검증일: 2026-08-14
-- 원격 `schema_migrations` 최신 행: `version = 20260814075500`, `name = harden_sensitive_mutations`
-- 대사에 사용한 저장소 커밋: `1c1c592`
-- 대사한 항목: public 컬럼 50개, `exchange_requests` 정책 2개(INSERT requester / SELECT participants)와 UPDATE policy 0개, `profiles` DELETE policy 0개, `user_books` UPDATE/DELETE policy 0개, `book_journeys` INSERT/UPDATE/DELETE policy 0개, `authenticated`의 컬럼 단위 INSERT/UPDATE 권한, `complete_exchange`의 SECURITY DEFINER·빈 `search_path`·`authenticated` 단독 EXECUTE
+- 원격 `schema_migrations` 최신 행: `version = 20261207120000`, `name = exchange_two_sided_completion`
+- 적용한 파일: chaekbaki 커밋 `64da2de`의 `0013_exchange_two_sided_completion.sql`
 
-앱은 여전히 원격 Supabase를 introspection하지 않습니다. 위 값은 그 시점의 1회 대사 기록이므로, 이후 운영 DB에서 생긴 드리프트나 아직 마이그레이션으로 환원되지 않은 변경은 보장하지 않습니다.
+`0013`이 바꾼 열, 제약, 함수는 저장소 파일과 같다고 보고 스냅샷에 반영했습니다. 다만 이 스냅샷을 만든 세션은 원격 DB를 조회할 수 없어서 컬럼·정책·함수 권한 단위 대사는 하지 않았습니다. 그래서 `0010` 이전부터 쌓였을 수 있는 드리프트는 확인하지 못했습니다. 스냅샷 메타데이터의 `remote.objectsReconciled`도 `false`로 둡니다.
+
+마지막으로 객체 단위까지 대사한 기록은 다음과 같습니다.
+
+- 대사일: 2026-08-14
+- 기준: `0001~0010`, 원격 version `20260814075500` (`harden_sensitive_mutations`), chaekbaki 커밋 `1c1c592`
+- 대사한 항목: public 컬럼 50개, `exchange_requests` 정책 2개와 UPDATE 정책 0개, `profiles` DELETE 정책 0개, `user_books` UPDATE/DELETE 정책 0개, `book_journeys` INSERT/UPDATE/DELETE 정책 0개, `authenticated`의 컬럼 단위 INSERT/UPDATE 권한, `complete_exchange`의 SECURITY DEFINER·빈 `search_path`·`authenticated` 단독 EXECUTE
+
+`0013` 기준 대사는 아래 SQL로 합니다. 원격 SQL Editor에서 1번 쿼리를 실행하면 항목마다 `OK` 또는 `DIFF`가 나오고, 모든 문장이 SELECT라 데이터와 스키마는 그대로입니다. 대사를 마치면 이 절의 대사일, `remote.objectsReconciled`, `remote.lastObjectReconciliation`과 테스트 기대값을 함께 고칩니다.
+
+```text
+docs/remote-reconciliation-0013.sql
+```
+
+이 SQL은 로컬 PostgreSQL 16에서 미리 돌려 봤습니다. Supabase 역할과 기본 권한을 흉내 낸 뒤 `0001~0013`을 적용했고, 45개 항목이 모두 `OK`였습니다. 원격에서는 아직 실행하지 않았습니다.
+
+앱은 여전히 원격 Supabase를 introspection하지 않습니다. 위 기록 이후 운영 DB에서 생긴 드리프트나 아직 마이그레이션으로 옮기지 않은 변경은 보장하지 않습니다.
 
 ## 기능
 
@@ -32,7 +51,7 @@
 - React Flow 기반 pan, zoom, fit view, 미니맵
 - FK 연결선 및 컬럼별 연결점
 - 선택 테이블의 컬럼, NULL, DEFAULT, CHECK, FK, ON DELETE, 인덱스, RLS 설명
-- `complete_exchange` RPC의 조건과 원자 처리 단계 확인
+- RPC 6개의 호출 조건, 처리 단계, SQLSTATE 확인
 - ELK layered 알고리즘 자동 정렬
 - 노드 드래그 후 x/y 좌표를 브라우저 `localStorage`에 저장
 - 개인 배치 초기화
@@ -57,7 +76,7 @@ pnpm test
 pnpm build
 ```
 
-테스트는 public 테이블 목록, public 컬럼 50개, 외부 참조, 12개 FK 끝점, `is_visible`, `NOT VALID`, nullable, RPC, `exchange_reviews` 미존재, 원격 대사 기록(검증일·migration version·커밋)을 확인합니다.
+테스트는 public 테이블 목록, public 컬럼 52개, 외부 참조, 12개 FK 끝점, `is_visible`, `NOT VALID`, nullable, `0012`·`0013`의 상태 CHECK와 완료 기록 열, RPC 6개의 시그니처와 SQLSTATE, `exchange_reviews` 미존재, 원격 상태 기록을 확인합니다. 원격 상태는 최신 migration version, 객체 단위 대사 여부(`false`), 마지막 대사 기록을 봅니다.
 
 ## GitHub Pages
 
@@ -73,6 +92,7 @@ Vite asset base는 저장소 이름에 맞춰 `/chaekbaki-erd/`로 설정되어 
 1. `src/schema.ts`의 테이블·컬럼·제약·RPC 메타데이터와 migration 범위
 2. 노드 식별자 체계가 호환되지 않게 바뀐 경우에만 `src/lib/storage.ts`의 layout key 버전
 3. `src/test/schema.test.ts`의 불변식
-4. 이 README의 스키마 기준과 원격 대사 상태(새로 대사했다면 검증일·migration version·커밋)
+4. 이 README의 스키마 기준과 원격 대사 상태. 새로 대사했다면 대사일, migration version, 커밋을 적습니다.
+5. 새 migration이 열·제약·정책·함수를 바꿨다면 `docs/`의 대사용 SQL 기대값
 
 이후 `pnpm test && pnpm build`로 정적 배포 결과를 검증합니다.

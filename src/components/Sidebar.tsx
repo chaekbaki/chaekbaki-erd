@@ -6,10 +6,10 @@ interface SidebarProps {
   query: string;
   matches: SearchMatch[];
   selectedTableId: string | null;
-  rpcSelected: boolean;
+  selectedRpcId: string | null;
   onQueryChange: (query: string) => void;
   onSelectTable: (tableId: string) => void;
-  onSelectRpc: () => void;
+  onSelectRpc: (rpcId: string) => void;
 }
 
 function SearchIcon() {
@@ -25,7 +25,7 @@ export default function Sidebar({
   query,
   matches,
   selectedTableId,
-  rpcSelected,
+  selectedRpcId,
   onQueryChange,
   onSelectTable,
   onSelectRpc,
@@ -95,21 +95,24 @@ export default function Sidebar({
         {!query && (
           <section className="nav-section rpc-section">
             <div className="nav-heading">
-              <span>Database function</span>
+              <span>Database functions</span>
               <b>{snapshot.rpcs.length}</b>
             </div>
-            <button
-              className={`rpc-link${rpcSelected ? ' is-active' : ''}`}
-              onClick={onSelectRpc}
-              type="button"
-            >
-              <span className="rpc-symbol">ƒ</span>
-              <span>
-                <strong>complete_exchange</strong>
-                <small>원자적 교환 완료 RPC</small>
-              </span>
-              <span className="arrow">→</span>
-            </button>
+            {snapshot.rpcs.map((rpc) => (
+              <button
+                className={`rpc-link${selectedRpcId === rpc.id ? ' is-active' : ''}`}
+                key={rpc.id}
+                onClick={() => onSelectRpc(rpc.id)}
+                type="button"
+              >
+                <span className="rpc-symbol">ƒ</span>
+                <span>
+                  <strong>{rpc.name}</strong>
+                  <small>{rpc.label}</small>
+                </span>
+                <span className="arrow">→</span>
+              </button>
+            ))}
           </section>
         )}
       </div>

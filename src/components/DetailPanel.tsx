@@ -9,7 +9,7 @@ import type {
 interface DetailPanelProps {
   snapshot: SchemaSnapshot;
   table: TableDefinition | null;
-  rpcSelected: boolean;
+  selectedRpcId: string | null;
   open: boolean;
   position?: Point;
   onClose: () => void;
@@ -47,15 +47,22 @@ function Overview({ snapshot }: { snapshot: SchemaSnapshot }) {
       </div>
 
       <div className="scope-card">
-        <span className="scope-icon">✓</span>
+        <span className="scope-icon">{snapshot.remote.objectsReconciled ? '✓' : '!'}</span>
         <div>
-          <strong>원격 Production main과 대사한 스냅샷</strong>
+          <strong>원격 적용 확인, 객체 단위 대사 전</strong>
           <p>
-            이 화면의 기준은 <code>{snapshot.sourcePath}</code>의 {snapshot.migrationRange}입니다.
-            {snapshot.remoteVerifiedAt}에 원격 Production main과 대사해 <code>0010</code>
-            (version <code>{snapshot.remoteMigrationVersion}</code>, 커밋 <code>{snapshot.sourceCommit}</code>)
-            까지 적용된 상태와 일치함을 확인했습니다. 그 시점의 1회 확인이므로 이후 원격에서 생긴
-            드리프트는 반영하지 않습니다.
+            이 화면의 기준은 <code>{snapshot.sourcePath}</code>의 {snapshot.migrationRange}
+            (커밋 <code>{snapshot.sourceCommit}</code>)입니다.
+            원격 Production main의 <code>schema_migrations</code> 최신 행은{' '}
+            {snapshot.remote.latestMigration.checkedAt} 기준 version{' '}
+            <code>{snapshot.remote.latestMigration.version}</code>
+            (<code>{snapshot.remote.latestMigration.name}</code>)입니다.{' '}
+            {snapshot.remote.latestMigration.checkedBy}
+          </p>
+          <p>
+            {snapshot.remote.objectsReconciled
+              ? '컬럼·정책·함수 권한까지 원격과 대사했습니다.'
+              : `이 스냅샷은 컬럼·정책·함수 권한 단위로 원격과 대사하지 않았습니다. 마지막 대사는 ${snapshot.remote.lastObjectReconciliation.verifiedAt}에 ${snapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 했습니다.`}
           </p>
         </div>
       </div>
@@ -83,7 +90,7 @@ function RpcDetail({ rpc }: { rpc: RpcDefinition }) {
   return (
     <div className="detail-content rpc-detail">
       <span className="eyebrow">DATABASE FUNCTION</span>
-      <h2 className="code-title">complete_exchange</h2>
+      <h2 className="code-title">{rpc.name}</h2>
       <code className="signature">{rpc.signature}</code>
       <p className="lead">{rpc.description}</p>
       <span className="source-chip">{rpc.migrationFile}</span>
@@ -103,10 +110,24 @@ function RpcDetail({ rpc }: { rpc: RpcDefinition }) {
         {rpc.security.map((item) => <li key={item}>{item}</li>)}
       </ul>
 
-      <SectionTitle>남은 결정</SectionTitle>
-      <ul className="plain-list risk-list">
-        {rpc.risks.map((item) => <li key={item}>{item}</li>)}
-      </ul>
+      <SectionTitle>SQLSTATE</SectionTitle>
+      <dl className="error-code-list">
+        {rpc.errorCodes.map((error) => (
+          <div key={error.sqlstate}>
+            <dt><code>{error.sqlstate}</code></dt>
+            <dd>{error.meaning}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {rpc.risks.length > 0 && (
+        <>
+          <SectionTitle>남은 위험</SectionTitle>
+          <ul className="plain-list risk-list">
+            {rpc.risks.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        </>
+      )}
 
       <SectionTitle>현재 범위</SectionTitle>
       <ul className="plain-list muted">
@@ -283,12 +304,14 @@ function TableDetail({
 export default function DetailPanel({
   snapshot,
   table,
-  rpcSelected,
+  selectedRpcId,
   open,
   position,
   onClose,
   onSelectTable,
 }: DetailPanelProps) {
+  const selectedRpc = snapshot.rpcs.find((rpc) => rpc.id === selectedRpcId);
+
   return (
     <aside
       aria-label="선택 항목 상세"
@@ -310,8 +333,8 @@ export default function DetailPanel({
           snapshot={snapshot}
           table={table}
         />
-      ) : rpcSelected ? (
-        <RpcDetail rpc={snapshot.rpcs[0]} />
+      ) : selectedRpc ? (
+        <RpcDetail rpc={selectedRpc} />
       ) : (
         <Overview snapshot={snapshot} />
       )}

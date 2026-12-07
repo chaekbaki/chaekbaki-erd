@@ -47,16 +47,49 @@ export interface RelationDefinition {
   validated: boolean;
 }
 
+export interface RpcErrorCode {
+  sqlstate: string;
+  meaning: string;
+}
+
 export interface RpcDefinition {
   id: string;
+  name: string;
+  label: string;
   signature: string;
   migrationFile: string;
   description: string;
   security: string[];
   preconditions: string[];
   transactionSteps: string[];
+  errorCodes: RpcErrorCode[];
   notes: string[];
   risks: string[];
+}
+
+/** 원격 `schema_migrations`에서 확인한 최신 행. 컬럼·정책 단위 대사 결과가 아니다. */
+export interface RemoteMigrationRecord {
+  version: string;
+  name: string;
+  /** 확인한 날짜 (YYYY-MM-DD). */
+  checkedAt: string;
+  checkedBy: string;
+}
+
+/** 컬럼·정책·함수 권한까지 원격과 맞춰 본 1회 대사 기록. */
+export interface ObjectReconciliation {
+  verifiedAt: string;
+  migrationRange: string;
+  remoteMigrationVersion: string;
+  sourceCommit: string;
+}
+
+export interface RemoteStatus {
+  latestMigration: RemoteMigrationRecord;
+  /** 현재 스냅샷(migrationRange)을 컬럼·정책 단위로 원격과 대사했는지 여부. */
+  objectsReconciled: boolean;
+  /** 마지막으로 컬럼·정책 단위 대사를 마친 기록. 현재 스냅샷보다 오래됐을 수 있다. */
+  lastObjectReconciliation: ObjectReconciliation;
 }
 
 export interface SchemaSnapshot {
@@ -64,13 +97,9 @@ export interface SchemaSnapshot {
   migrationRange: string;
   sourcePath: string;
   generatedFrom: string[];
-  remoteVerified: true;
-  /** 원격 Production main과 1회 대사한 날짜 (YYYY-MM-DD). 실시간 introspection이 아니다. */
-  remoteVerifiedAt: string;
-  /** 대사 시점 원격 `schema_migrations`의 최신 version. */
-  remoteMigrationVersion: string;
-  /** 대사에 사용한 저장소 커밋. */
+  /** 스냅샷을 옮겨 온 chaekbaki 저장소 커밋. */
   sourceCommit: string;
+  remote: RemoteStatus;
   tables: TableDefinition[];
   relations: RelationDefinition[];
   rpcs: RpcDefinition[];
