@@ -3,7 +3,7 @@ import { publicTables, schemaSnapshot, tableById } from '../schema';
 import { createFallbackLayout } from '../lib/layout';
 
 describe('migration-defined schema snapshot', () => {
-  it('contains exactly the eight public tables created by migrations 0001-0014', () => {
+  it('contains exactly the nine public tables created by migrations 0001-0015', () => {
     expect(publicTables.map((table) => table.name).sort()).toEqual([
       'book_journeys',
       'books',
@@ -11,17 +11,18 @@ describe('migration-defined schema snapshot', () => {
       'chat_read_states',
       'exchange_requests',
       'neighborhoods',
+      'notifications',
       'profiles',
       'user_books',
     ]);
   });
 
-  it('contains all 63 public columns after the clean install', () => {
+  it('contains all 71 public columns after the clean install', () => {
     const columnCount = publicTables.reduce(
       (count, table) => count + table.columns.length,
       0,
     );
-    expect(columnCount).toBe(63);
+    expect(columnCount).toBe(71);
   });
 
   it('shows auth.users only as an external reference', () => {
@@ -47,8 +48,8 @@ describe('migration-defined schema snapshot', () => {
     });
   });
 
-  it('keeps every FK endpoint resolvable and exposes all 17 relationships', () => {
-    expect(schemaSnapshot.relations).toHaveLength(17);
+  it('keeps every FK endpoint resolvable and exposes all 19 relationships', () => {
+    expect(schemaSnapshot.relations).toHaveLength(19);
 
     for (const relation of schemaSnapshot.relations) {
       const source = tableById.get(relation.source);
@@ -89,7 +90,7 @@ describe('migration-defined schema snapshot', () => {
     }
   });
 
-  it('documents the ten RPCs defined by migrations 0008-0014', () => {
+  it('documents the fourteen RPCs defined by migrations 0008-0015', () => {
     expect(schemaSnapshot.rpcs.map((rpc) => rpc.signature)).toEqual([
       'public.register_book(p_isbn text, p_title text, p_author text, p_publisher text, p_cover_url text, p_neighborhood_id text, p_condition_grade text, p_short_review text) → void',
       'public.accept_exchange_request(p_request_id uuid, p_selected_book_id uuid) → void',
@@ -101,18 +102,34 @@ describe('migration-defined schema snapshot', () => {
       'public.send_chat_message(p_exchange_request_id uuid, p_client_message_id uuid, p_body text) → public.chat_messages',
       'public.mark_chat_read(p_exchange_request_id uuid, p_message_id uuid) → void',
       'public.get_my_chat_room_activity() → table(exchange_request_id uuid, last_message_id uuid, last_client_message_id uuid, last_sender_user_id uuid, last_body text, last_created_at timestamptz, unread_count integer)',
+      'public.insert_exchange_notification(p_exchange public.exchange_requests, p_recipient uuid, p_kind text, p_created_at timestamptz) → void',
+      'public.notify_exchange_request_change() → trigger',
+      'public.mark_notification_read(p_notification_id uuid) → void',
+      'public.mark_all_notifications_read() → void',
     ]);
-    expect(new Set(schemaSnapshot.rpcs.map((rpc) => rpc.id)).size).toBe(10);
+    expect(new Set(schemaSnapshot.rpcs.map((rpc) => rpc.id)).size).toBe(14);
+
+    const internalRpcIds = [
+      'public.insert_exchange_notification',
+      'public.notify_exchange_request_change',
+    ];
 
     for (const rpc of schemaSnapshot.rpcs) {
       const securityMode =
         rpc.id === 'public.get_my_chat_room_activity'
           ? 'SECURITY INVOKER, search_path를 빈 값으로 고정'
           : 'SECURITY DEFINER, search_path를 빈 값으로 고정';
+      const executeNone = internalRpcIds.includes(rpc.id);
 
       expect(rpc.id, rpc.id).toBe(`public.${rpc.name}`);
       expect(rpc.security, rpc.id).toContain(securityMode);
-      expect(rpc.security, rpc.id).toContain('authenticated 역할만 EXECUTE 가능');
+      if (executeNone) {
+        expect(rpc.security, rpc.id).toContain('EXECUTE 권한을 어떤 역할에도 주지 않음');
+        expect(rpc.security, rpc.id).not.toContain('authenticated 역할만 EXECUTE 가능');
+      } else {
+        expect(rpc.security, rpc.id).toContain('authenticated 역할만 EXECUTE 가능');
+        expect(rpc.security, rpc.id).not.toContain('EXECUTE 권한을 어떤 역할에도 주지 않음');
+      }
       if (rpc.errorCodes.length > 0) {
         expect(rpc.errorCodes[0], rpc.id).toEqual({ sqlstate: '28000', meaning: '세션 없음' });
       }
@@ -137,6 +154,10 @@ describe('migration-defined schema snapshot', () => {
     expect(codes('public.send_chat_message')).toEqual(['28000', 'P0002', '55000', '22023']);
     expect(codes('public.mark_chat_read')).toEqual(['28000', 'P0002', '22023']);
     expect(codes('public.get_my_chat_room_activity')).toEqual([]);
+    expect(codes('public.insert_exchange_notification')).toEqual([]);
+    expect(codes('public.notify_exchange_request_change')).toEqual([]);
+    expect(codes('public.mark_notification_read')).toEqual(['28000', 'P0002']);
+    expect(codes('public.mark_all_notifications_read')).toEqual(['28000']);
   });
 
   it('describes two-sided completion from migration 0013', () => {
@@ -149,19 +170,19 @@ describe('migration-defined schema snapshot', () => {
   });
 
   it('records the remote migration version without claiming object-level reconciliation', () => {
-    expect(schemaSnapshot.migrationRange).toBe('0001–0014');
-    expect(schemaSnapshot.generatedFrom).toHaveLength(14);
-    expect(schemaSnapshot.generatedFrom.at(-1)).toBe('0014_exchange_chat.sql');
-    expect(schemaSnapshot.sourceCommit).toBe('7d6ce2a');
+    expect(schemaSnapshot.migrationRange).toBe('0001–0015');
+    expect(schemaSnapshot.generatedFrom).toHaveLength(15);
+    expect(schemaSnapshot.generatedFrom.at(-1)).toBe('0015_in_app_notifications.sql');
+    expect(schemaSnapshot.sourceCommit).toBe('2fe48f2');
     expect(schemaSnapshot.remote.latestMigration).toMatchObject({
-      version: '20261207140000',
-      name: 'exchange_chat',
+      version: '20261207160000',
+      name: 'in_app_notifications',
       checkedAt: '2026-12-07',
     });
     expect(schemaSnapshot.remote.latestMigration.checkedBy).toContain(
-      '함수 4개 본문, 정책 2개 조건, 제약 9개 정의의 md5',
+      '알림 함수 4개 본문의 md5',
     );
-    expect(schemaSnapshot.remote.latestMigration.checkedBy).toContain('0013 이전 객체는 이때 대사하지 않았습니다');
+    expect(schemaSnapshot.remote.latestMigration.checkedBy).toContain('0014 이전 객체는 이때 대사하지 않았습니다');
     expect(schemaSnapshot.remote.objectsReconciled).toBe(false);
     expect(schemaSnapshot.remote.lastObjectReconciliation).toEqual({
       verifiedAt: '2026-08-14',
@@ -276,5 +297,63 @@ describe('migration-defined schema snapshot', () => {
     expect(tableById.get('public.exchange_requests')?.migrationFiles).not.toContain(
       '0014_exchange_chat.sql',
     );
+  });
+
+  it('adds the notifications table from migration 0015', () => {
+    const notifications = tableById.get('public.notifications');
+    const kinds = [
+      'exchange_requested',
+      'exchange_accepted',
+      'exchange_closed',
+      'exchange_withdrawn',
+      'exchange_canceled',
+      'exchange_canceled_unknown_actor',
+      'exchange_received_by_counterpart',
+      'exchange_completed',
+    ];
+
+    expect(notifications?.migrationFiles).toEqual(['0015_in_app_notifications.sql']);
+    expect(notifications?.columns.map((column) => column.name)).toEqual([
+      'id',
+      'recipient_user_id',
+      'kind',
+      'exchange_request_id',
+      'counterpart_nickname',
+      'book_title',
+      'created_at',
+      'read_at',
+    ]);
+    expect(
+      notifications?.columns.filter((column) => column.nullable).map((column) => column.name),
+    ).toEqual(['counterpart_nickname', 'book_title', 'read_at']);
+    expect(notifications?.columns.find((column) => column.name === 'read_at')?.defaultValue).toBeUndefined();
+    expect(notifications?.columns.find((column) => column.name === 'kind')?.checks).toEqual([
+      `kind in (${kinds.map((kind) => `'${kind}'`).join(', ')})`,
+    ]);
+    expect(notifications?.checks).toEqual(['unique (exchange_request_id, kind, recipient_user_id)']);
+    expect(notifications?.indexes).toEqual([
+      'notifications_recipient_order_idx (recipient_user_id, created_at desc, id)',
+      'notifications_recipient_unread_idx (recipient_user_id) where read_at is null',
+    ]);
+
+    const notificationRelations = schemaSnapshot.relations
+      .filter((relation) => relation.target === 'public.notifications')
+      .map((relation) => `${relation.target}.${relation.targetColumn} -> ${relation.source}.${relation.sourceColumn} ${relation.onDelete}`)
+      .sort();
+    expect(notificationRelations).toEqual([
+      'public.notifications.exchange_request_id -> public.exchange_requests.id CASCADE',
+      'public.notifications.recipient_user_id -> public.profiles.id CASCADE',
+    ]);
+  });
+
+  it('shows the read-only client access, Realtime publication and trigger from migration 0015', () => {
+    const notificationsAccess = tableById.get('public.notifications')?.access.join(' ');
+    const exchangeRequests = tableById.get('public.exchange_requests');
+
+    expect(notificationsAccess).toContain('받는 사람 본인 행만 SELECT');
+    expect(notificationsAccess).toContain('직접 INSERT / UPDATE / DELETE 권한 없음');
+    expect(notificationsAccess).toContain('supabase_realtime publication에 포함');
+    expect(exchangeRequests?.migrationFiles).toContain('0015_in_app_notifications.sql');
+    expect(exchangeRequests?.access.join(' ')).toContain('exchange_requests_notify');
   });
 });

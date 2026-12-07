@@ -19,6 +19,7 @@ const migrationFiles = [
   '0012_accept_reject_exchange_rpc.sql',
   '0013_exchange_two_sided_completion.sql',
   '0014_exchange_chat.sql',
+  '0015_in_app_notifications.sql',
 ] as const;
 
 export const tables: TableDefinition[] = [
@@ -391,6 +392,7 @@ export const tables: TableDefinition[] = [
       '0006_exchange_requests.sql',
       '0010_harden_sensitive_mutations.sql',
       '0013_exchange_two_sided_completion.sql',
+      '0015_in_app_notifications.sql',
     ],
     columns: [
       {
@@ -493,6 +495,7 @@ export const tables: TableDefinition[] = [
       'authenticated: 정상 앱의 네 입력 컬럼만 INSERT. 완료 기록 두 열은 INSERT 권한 밖',
       "INSERT는 requested·선택 없음·완료 시각 없음과 요청 책의 소유자·traveling·visible을 검증",
       'authenticated: 직접 UPDATE / DELETE 권한 없음. 상태 전이는 수락·거절·완료·거두기·취소 RPC 전용',
+      'AFTER INSERT OR UPDATE 트리거 exchange_requests_notify가 요청 생성과 상태 변화 때 같은 트랜잭션에서 상대방 몫 알림을 만듦. 알림을 못 만들면 교환 변경도 취소됨',
       'RLS 활성화',
     ],
   },
@@ -702,6 +705,86 @@ export const tables: TableDefinition[] = [
       'RLS 활성화',
     ],
   },
+  {
+    id: 'public.notifications',
+    schema: 'public',
+    name: 'notifications',
+    logicalName: '앱 안 알림',
+    kind: 'public',
+    domain: 'notification',
+    description:
+      '교환 요청이 생기거나 상태가 바뀔 때 exchange_requests_notify 트리거가 같은 트랜잭션에서 상대방 몫으로 쌓는 알림입니다. 0015를 적용할 때 대기 중(requested)인 요청마다 exchange_requested 알림 한 건을 백필했습니다.',
+    migrationFiles: ['0015_in_app_notifications.sql'],
+    columns: [
+      {
+        name: 'id',
+        type: 'uuid',
+        nullable: false,
+        primaryKey: true,
+        defaultValue: 'gen_random_uuid()',
+        description: '알림 식별자.',
+      },
+      {
+        name: 'recipient_user_id',
+        type: 'uuid',
+        nullable: false,
+        foreignKey: { table: 'public.profiles', column: 'id', onDelete: 'CASCADE' },
+        description: '알림을 받는 사용자.',
+      },
+      {
+        name: 'kind',
+        type: 'text',
+        nullable: false,
+        checks: [
+          "kind in ('exchange_requested', 'exchange_accepted', 'exchange_closed', 'exchange_withdrawn', 'exchange_canceled', 'exchange_canceled_unknown_actor', 'exchange_received_by_counterpart', 'exchange_completed')",
+        ],
+        description: '알림 종류. 문구는 앱이 kind와 두 저장 값(상대 닉네임, 책 제목)으로 만듭니다.',
+      },
+      {
+        name: 'exchange_request_id',
+        type: 'uuid',
+        nullable: false,
+        foreignKey: { table: 'public.exchange_requests', column: 'id', onDelete: 'CASCADE' },
+        description: '알림을 만든 교환.',
+      },
+      {
+        name: 'counterpart_nickname',
+        type: 'text',
+        nullable: true,
+        description: '알림이 생길 때 받는 사람이 본 교환 상대의 닉네임. 이후 바뀌어도 그대로입니다.',
+      },
+      {
+        name: 'book_title',
+        type: 'text',
+        nullable: true,
+        description: '알림이 생길 때의 요청된 책 제목.',
+      },
+      {
+        name: 'created_at',
+        type: 'timestamptz',
+        nullable: false,
+        defaultValue: 'now()',
+        description: '알림이 생긴 시각. 0015 백필로 만든 행은 요청 시각입니다.',
+      },
+      {
+        name: 'read_at',
+        type: 'timestamptz',
+        nullable: true,
+        description: '읽은 시각. NULL이면 안 읽음이며, 안 읽음으로 되돌리는 방법은 없습니다.',
+      },
+    ],
+    checks: ['unique (exchange_request_id, kind, recipient_user_id)'],
+    indexes: [
+      'notifications_recipient_order_idx (recipient_user_id, created_at desc, id)',
+      'notifications_recipient_unread_idx (recipient_user_id) where read_at is null',
+    ],
+    access: [
+      '받는 사람 본인 행만 SELECT',
+      'authenticated: 직접 INSERT / UPDATE / DELETE 권한 없음. 행은 exchange_requests_notify 트리거가 만들고, 읽음은 mark_notification_read·mark_all_notifications_read 전용',
+      'supabase_realtime publication에 포함. 앱은 받는 사람 조건으로 INSERT 이벤트만 구독',
+      'RLS 활성화',
+    ],
+  },
 ];
 
 export function deriveRelations(sourceTables: TableDefinition[]): RelationDefinition[] {
@@ -727,6 +810,7 @@ export function deriveRelations(sourceTables: TableDefinition[]): RelationDefini
 }
 
 const rpcExecuteAuthenticated = 'authenticated 역할만 EXECUTE 가능';
+const rpcExecuteNone = 'EXECUTE 권한을 어떤 역할에도 주지 않음';
 const rpcSecurityInvoker = 'SECURITY INVOKER, search_path를 빈 값으로 고정';
 
 const rpcSecurityBase = [
@@ -736,17 +820,17 @@ const rpcSecurityBase = [
 
 export const schemaSnapshot: SchemaSnapshot = {
   title: '책바퀴 데이터베이스',
-  migrationRange: '0001–0014',
+  migrationRange: '0001–0015',
   sourcePath: 'chaekbaki/supabase/migrations',
   generatedFrom: [...migrationFiles],
-  sourceCommit: '7d6ce2a',
+  sourceCommit: '2fe48f2',
   remote: {
     latestMigration: {
-      version: '20261207140000',
-      name: 'exchange_chat',
+      version: '20261207160000',
+      name: 'in_app_notifications',
       checkedAt: '2026-12-07',
       checkedBy:
-        '사용자가 SQL Editor에서 0014 파일을 적용하고 마이그레이션 기록을 넣었습니다. 적용 뒤 chaekbaki 워커가 원격을 읽어 0014 객체 일부를 저장소 파일과 맞춰 봤습니다. 함수 4개 본문, 정책 2개 조건, 제약 9개 정의의 md5가 저장소 파일을 로컬에 올린 결과와 같았습니다. 0013 이전 객체는 이때 대사하지 않았습니다.',
+        '사용자가 SQL Editor에서 0015 파일을 적용하고 마이그레이션 기록을 넣었습니다. 적용 뒤 chaekbaki 워커가 원격을 읽어 0015 객체를 저장소 파일과 맞춰 봤습니다. notifications의 컬럼·제약·인덱스·RLS 정책·권한, exchange_requests_notify 트리거, 알림 함수 4개 본문의 md5, publication, schema_migrations 행이 파일과 같았습니다. 0014 이전 객체는 이때 대사하지 않았습니다.',
     },
     objectsReconciled: false,
     lastObjectReconciliation: {
@@ -1122,6 +1206,126 @@ export const schemaSnapshot: SchemaSnapshot = {
       risks: [
         '메시지 SELECT 정책이 행마다 is_chat_room_member를 불러 chat_messages 전체를 훑음. 메시지가 많아지면 내 방을 먼저 고르는 형태로 바꿔야 함',
       ],
+    },
+    {
+      id: 'public.insert_exchange_notification',
+      name: 'insert_exchange_notification',
+      label: '알림 한 건 넣기',
+      signature:
+        'public.insert_exchange_notification(p_exchange public.exchange_requests, p_recipient uuid, p_kind text, p_created_at timestamptz) → void',
+      migrationFile: '0015_in_app_notifications.sql',
+      description:
+        '받는 사람 몫 알림 한 건을 notifications에 넣습니다. 트리거 함수와 0015 백필만 부릅니다.',
+      security: [
+        'SECURITY DEFINER, search_path를 빈 값으로 고정',
+        rpcExecuteNone,
+        '클라이언트가 직접 부를 수 없고, notify_exchange_request_change와 0015 백필만 씀',
+      ],
+      preconditions: [
+        '호출하는 쪽이 p_recipient를 교환의 요청자나 받는 사람으로 넘김. 함수는 이를 검증하지 않음',
+        'p_kind가 notifications_kind_check의 8개 kind 중 하나임. 아니면 CHECK 위반',
+      ],
+      transactionSteps: [
+        '받는 사람이 요청자면 받는 사람(receiver)을, 아니면 요청자를 상대로 정함',
+        'profiles에서 상대 닉네임을, user_books·books에서 요청된 책 제목을 읽음',
+        'notifications에 INSERT. (exchange_request_id, kind, recipient_user_id)가 겹치면 건너뜀',
+      ],
+      errorCodes: [],
+      notes: [
+        '닉네임이나 책 제목을 찾지 못하면 그 열은 NULL로 저장됨',
+        '자체로 오류를 내지 않음. 호출한 트리거 안에서 실패하면 교환 변경도 취소됨',
+      ],
+      risks: [],
+    },
+    {
+      id: 'public.notify_exchange_request_change',
+      name: 'notify_exchange_request_change',
+      label: '교환 변경 알림 트리거',
+      signature: 'public.notify_exchange_request_change() → trigger',
+      migrationFile: '0015_in_app_notifications.sql',
+      description:
+        '교환 요청이 생기거나 바뀔 때 상대방 몫 알림을 만듭니다. exchange_requests_notify 트리거(AFTER INSERT OR UPDATE, FOR EACH ROW)로만 실행됩니다.',
+      security: [
+        'SECURITY DEFINER, search_path를 빈 값으로 고정',
+        rpcExecuteNone,
+        '요청 INSERT가 클라이언트 권한으로 들어와도 알림 테이블에 써야 해서 DEFINER로 돎',
+        '행위자는 인자가 아니라 auth.uid()로 정함',
+      ],
+      preconditions: [
+        'exchange_requests_notify 트리거로만 실행됨. 직접 호출 경로가 없음',
+        '행위자는 auth.uid()이며 세션이 없어도 오류를 내지 않음',
+      ],
+      transactionSteps: [
+        'requested로 INSERT되면 받는 사람에게 exchange_requested',
+        'requested → in_progress면 요청자에게 exchange_accepted',
+        'requested → rejected면 요청자에게 exchange_closed. 거절과 수락·완료 때 마감 모두 해당',
+        'requested → canceled면 받는 사람에게 exchange_withdrawn',
+        'in_progress → canceled이고 행위자가 당사자면 취소하지 않은 쪽에게 exchange_canceled',
+        'in_progress → canceled이고 행위자가 당사자가 아니면 두 사람에게 exchange_canceled_unknown_actor',
+        'in_progress → completed면 두 사람에게 exchange_completed',
+        'in_progress 그대로에서 비어 있던 두 완료 시각 중 하나만 채워지면 아직 누르지 않은 쪽에게 exchange_received_by_counterpart',
+      ],
+      errorCodes: [],
+      notes: [
+        '상태가 그대로이고 다른 값만 바뀌면 알림 없음. 첫 받았어요만 예외',
+        '두 번째 받았어요의 중간 단계(두 시각이 모두 채워졌지만 아직 in_progress)는 알림 없음. 곧이은 완료 알림만 생김',
+        '같은 (교환, kind, 받는 사람) 알림은 한 건만 두고 이미 있으면 건너뜀',
+        '알림을 만들지 못하면 같은 트랜잭션의 교환 변경도 취소됨',
+      ],
+      risks: [],
+    },
+    {
+      id: 'public.mark_notification_read',
+      name: 'mark_notification_read',
+      label: '알림 한 건 읽음 처리',
+      signature: 'public.mark_notification_read(p_notification_id uuid) → void',
+      migrationFile: '0015_in_app_notifications.sql',
+      description: '내 알림 한 건에 읽은 시각을 기록합니다.',
+      security: [
+        ...rpcSecurityBase,
+        '사용자를 인자로 받지 않고 auth.uid()의 알림만 바꿈',
+        'notifications에 클라이언트 직접 UPDATE 권한이 없어 읽음 처리는 이 함수와 mark_all_notifications_read 전용',
+      ],
+      preconditions: [
+        '호출자가 인증되어 있음',
+        '알림이 존재하고 받는 사람이 호출자임',
+      ],
+      transactionSteps: [
+        '호출자 본인의 안 읽은 알림이면 read_at을 현재 시각으로 갱신',
+        '갱신된 행이 없고 그 id가 호출자의 알림도 아니면 P0002를 냄',
+      ],
+      errorCodes: [
+        { sqlstate: '28000', meaning: '세션 없음' },
+        { sqlstate: 'P0002', meaning: '내 알림이 아님. 없는 id 포함' },
+      ],
+      notes: [
+        '이미 읽은 알림은 오류 없이 그대로 둠',
+        '읽은 알림을 안 읽음으로 되돌리는 방법은 없음',
+      ],
+      risks: [],
+    },
+    {
+      id: 'public.mark_all_notifications_read',
+      name: 'mark_all_notifications_read',
+      label: '내 알림 모두 읽음 처리',
+      signature: 'public.mark_all_notifications_read() → void',
+      migrationFile: '0015_in_app_notifications.sql',
+      description: '내 안 읽은 알림 전부에 읽은 시각을 기록합니다.',
+      security: [
+        ...rpcSecurityBase,
+        '사용자를 인자로 받지 않고 auth.uid()의 알림만 바꿈',
+        'notifications에 클라이언트 직접 UPDATE 권한이 없어 읽음 처리는 이 함수와 mark_notification_read 전용',
+      ],
+      preconditions: ['호출자가 인증되어 있음'],
+      transactionSteps: [
+        '호출자가 받는 사람이고 read_at이 NULL인 알림 전부의 read_at을 현재 시각으로 갱신',
+      ],
+      errorCodes: [{ sqlstate: '28000', meaning: '세션 없음' }],
+      notes: [
+        '안 읽은 알림이 없어도 오류 없이 끝남',
+        '이미 읽은 알림은 그대로 둠',
+      ],
+      risks: [],
     },
   ],
 };
