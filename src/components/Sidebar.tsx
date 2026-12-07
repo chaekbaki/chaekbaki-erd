@@ -72,7 +72,7 @@ export default function Sidebar({
         <section className="nav-section">
           <div className="nav-heading">
             <span>Public tables</span>
-            <b>{query ? publicMatches.length : 6}</b>
+            <b>{publicMatches.length}</b>
           </div>
           <div className="table-links">
             {publicMatches.map(renderMatch)}

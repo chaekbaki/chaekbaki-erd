@@ -49,7 +49,7 @@ function Overview({ snapshot }: { snapshot: SchemaSnapshot }) {
       <div className="scope-card">
         <span className="scope-icon">{snapshot.remote.objectsReconciled ? '✓' : '!'}</span>
         <div>
-          <strong>원격 적용 확인, 객체 단위 대사 전</strong>
+          <strong>원격 적용 확인, 전체 객체 대사 전</strong>
           <p>
             이 화면의 기준은 <code>{snapshot.sourcePath}</code>의 {snapshot.migrationRange}
             (커밋 <code>{snapshot.sourceCommit}</code>)입니다.
@@ -62,7 +62,7 @@ function Overview({ snapshot }: { snapshot: SchemaSnapshot }) {
           <p>
             {snapshot.remote.objectsReconciled
               ? '컬럼·정책·함수 권한까지 원격과 대사했습니다.'
-              : `이 스냅샷은 컬럼·정책·함수 권한 단위로 원격과 대사하지 않았습니다. 마지막 대사는 ${snapshot.remote.lastObjectReconciliation.verifiedAt}에 ${snapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 했습니다.`}
+              : `이 스냅샷 전체를 컬럼·정책·함수 권한 단위로 원격과 대사하지는 않았습니다. 마지막 전체 대사는 ${snapshot.remote.lastObjectReconciliation.verifiedAt}에 ${snapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 했습니다.`}
           </p>
         </div>
       </div>
@@ -111,14 +111,18 @@ function RpcDetail({ rpc }: { rpc: RpcDefinition }) {
       </ul>
 
       <SectionTitle>SQLSTATE</SectionTitle>
-      <dl className="error-code-list">
-        {rpc.errorCodes.map((error) => (
-          <div key={error.sqlstate}>
-            <dt><code>{error.sqlstate}</code></dt>
-            <dd>{error.meaning}</dd>
-          </div>
-        ))}
-      </dl>
+      {rpc.errorCodes.length > 0 ? (
+        <dl className="error-code-list">
+          {rpc.errorCodes.map((error) => (
+            <div key={error.sqlstate}>
+              <dt><code>{error.sqlstate}</code></dt>
+              <dd>{error.meaning}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="empty-result">함수가 직접 내는 SQLSTATE가 없습니다.</p>
+      )}
 
       {rpc.risks.length > 0 && (
         <>

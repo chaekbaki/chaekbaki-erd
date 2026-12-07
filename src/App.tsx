@@ -117,7 +117,7 @@ export default function App() {
           <strong>저장소 마이그레이션 기준</strong>
           <code>supabase/migrations/{schemaSnapshot.migrationRange}.sql</code> clean-install 결과입니다.
           원격 Production main의 최신 migration은 version {schemaSnapshot.remote.latestMigration.version}({schemaSnapshot.remote.latestMigration.checkedAt} 확인)입니다.
-          컬럼·정책 단위 대사는 {schemaSnapshot.remote.lastObjectReconciliation.verifiedAt}에 {schemaSnapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 한 것이 마지막입니다.
+          컬럼·정책 단위 전체 대사는 {schemaSnapshot.remote.lastObjectReconciliation.verifiedAt}에 {schemaSnapshot.remote.lastObjectReconciliation.migrationRange} 기준으로 한 것이 마지막입니다.
         </p>
       </div>
 

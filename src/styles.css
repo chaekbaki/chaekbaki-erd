@@ -357,6 +357,7 @@ code { font-family: var(--mono); }
 .domain-catalog { --domain-color: #efc66b; }
 .domain-exchange { --domain-color: #e69672; }
 .domain-journey { --domain-color: #82b4e7; }
+.domain-chat { --domain-color: #d99ac4; }
 .database-node {
   position: relative;
   width: 324px;

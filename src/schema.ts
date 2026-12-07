@@ -18,6 +18,7 @@ const migrationFiles = [
   '0011_register_book_rpc.sql',
   '0012_accept_reject_exchange_rpc.sql',
   '0013_exchange_two_sided_completion.sql',
+  '0014_exchange_chat.sql',
 ] as const;
 
 export const tables: TableDefinition[] = [
@@ -579,6 +580,128 @@ export const tables: TableDefinition[] = [
       'RLS 활성화',
     ],
   },
+  {
+    id: 'public.chat_messages',
+    schema: 'public',
+    name: 'chat_messages',
+    logicalName: '채팅 메시지',
+    kind: 'public',
+    domain: 'chat',
+    description:
+      '교환 하나를 방으로 삼아 두 당사자가 주고받은 메시지를 보관합니다. 방은 따로 저장하지 않고, 수락된 적 있는 교환(selected_book_id가 있는 교환)이 곧 방입니다.',
+    migrationFiles: ['0014_exchange_chat.sql'],
+    columns: [
+      {
+        name: 'id',
+        type: 'uuid',
+        nullable: false,
+        primaryKey: true,
+        defaultValue: 'gen_random_uuid()',
+        description: '메시지 식별자. 같은 방 안의 순서는 (created_at, id)로 정합니다.',
+      },
+      {
+        name: 'exchange_request_id',
+        type: 'uuid',
+        nullable: false,
+        foreignKey: { table: 'public.exchange_requests', column: 'id', onDelete: 'CASCADE' },
+        description: '메시지가 속한 방, 곧 수락된 교환.',
+      },
+      {
+        name: 'sender_user_id',
+        type: 'uuid',
+        nullable: false,
+        foreignKey: { table: 'public.profiles', column: 'id', onDelete: 'CASCADE' },
+        description: '보낸 사람. send_chat_message가 auth.uid()로 채웁니다.',
+      },
+      {
+        name: 'client_message_id',
+        type: 'uuid',
+        nullable: false,
+        description:
+          '앱이 메시지마다 만드는 고유 값. 응답을 못 받고 다시 보내도 메시지가 한 건만 남게 합니다.',
+      },
+      {
+        name: 'body',
+        type: 'text',
+        nullable: false,
+        checks: ['char_length(body) between 1 and 1000'],
+        description:
+          '메시지 본문. 앞뒤 공백을 뺀 값을 저장하고, 글자 수는 앱과 같게 코드 포인트로 셉니다.',
+      },
+      {
+        name: 'created_at',
+        type: 'timestamptz',
+        nullable: false,
+        defaultValue: 'now()',
+        description: '저장 시각. 트랜잭션 시작 시각이라 커밋 순서와 드물게 다를 수 있습니다.',
+      },
+    ],
+    checks: ['unique (sender_user_id, client_message_id)'],
+    indexes: ['chat_messages_room_order_idx (exchange_request_id, created_at, id)'],
+    access: [
+      '방의 두 당사자만 SELECT. 끝난 방(completed, 수락 뒤 canceled)도 계속 읽음',
+      'authenticated: 직접 INSERT / UPDATE / DELETE 권한 없음. 보내기는 send_chat_message 전용',
+      'supabase_realtime publication에 포함. Realtime INSERT 이벤트도 같은 SELECT 정책을 따름',
+      'Realtime DELETE 이벤트에는 RLS가 적용되지 않아 지워진 행의 id가 다른 구독자에게 갈 수 있음. 메시지는 교환이 지워질 때 cascade로만 지워짐',
+      'RLS 활성화',
+    ],
+  },
+  {
+    id: 'public.chat_read_states',
+    schema: 'public',
+    name: 'chat_read_states',
+    logicalName: '채팅 읽음 위치',
+    kind: 'public',
+    domain: 'chat',
+    description:
+      '사용자가 방마다 어디까지 읽었는지 기록합니다. 방과 사용자 쌍마다 한 행이며, 읽지 않은 수를 세는 기준입니다.',
+    migrationFiles: ['0014_exchange_chat.sql'],
+    columns: [
+      {
+        name: 'exchange_request_id',
+        type: 'uuid',
+        nullable: false,
+        primaryKey: true,
+        foreignKey: { table: 'public.exchange_requests', column: 'id', onDelete: 'CASCADE' },
+        description: '읽음 위치를 기록한 방.',
+      },
+      {
+        name: 'user_id',
+        type: 'uuid',
+        nullable: false,
+        primaryKey: true,
+        foreignKey: { table: 'public.profiles', column: 'id', onDelete: 'CASCADE' },
+        description: '읽은 사람. mark_chat_read가 auth.uid()로 채웁니다.',
+      },
+      {
+        name: 'last_read_message_id',
+        type: 'uuid',
+        nullable: false,
+        foreignKey: { table: 'public.chat_messages', column: 'id', onDelete: 'CASCADE' },
+        description: '마지막으로 읽은 메시지.',
+      },
+      {
+        name: 'last_read_created_at',
+        type: 'timestamptz',
+        nullable: false,
+        description:
+          '마지막으로 읽은 메시지의 created_at. (last_read_created_at, last_read_message_id)로 메시지 순서와 비교합니다.',
+      },
+      {
+        name: 'updated_at',
+        type: 'timestamptz',
+        nullable: false,
+        defaultValue: 'now()',
+        description: '읽음 위치를 마지막으로 옮긴 시각.',
+      },
+    ],
+    checks: ['primary key (exchange_request_id, user_id)'],
+    access: [
+      'authenticated: 본인 행만 SELECT',
+      'authenticated: 직접 INSERT / UPDATE / DELETE 권한 없음. 기록은 mark_chat_read 전용',
+      'RLS 활성화',
+    ],
+  },
 ];
 
 export function deriveRelations(sourceTables: TableDefinition[]): RelationDefinition[] {
@@ -603,24 +726,27 @@ export function deriveRelations(sourceTables: TableDefinition[]): RelationDefini
   );
 }
 
+const rpcExecuteAuthenticated = 'authenticated 역할만 EXECUTE 가능';
+const rpcSecurityInvoker = 'SECURITY INVOKER, search_path를 빈 값으로 고정';
+
 const rpcSecurityBase = [
   'SECURITY DEFINER, search_path를 빈 값으로 고정',
-  'authenticated 역할만 EXECUTE 가능',
+  rpcExecuteAuthenticated,
 ];
 
 export const schemaSnapshot: SchemaSnapshot = {
   title: '책바퀴 데이터베이스',
-  migrationRange: '0001–0013',
+  migrationRange: '0001–0014',
   sourcePath: 'chaekbaki/supabase/migrations',
   generatedFrom: [...migrationFiles],
-  sourceCommit: '64da2de',
+  sourceCommit: '7d6ce2a',
   remote: {
     latestMigration: {
-      version: '20261207120000',
-      name: 'exchange_two_sided_completion',
+      version: '20261207140000',
+      name: 'exchange_chat',
       checkedAt: '2026-12-07',
       checkedBy:
-        '사용자가 SQL Editor에서 저장소의 0013 파일을 그대로 한 트랜잭션으로 실행해 적용했고, schema_migrations 최신 행으로 확인했습니다.',
+        '사용자가 SQL Editor에서 0014 파일을 적용하고 마이그레이션 기록을 넣었습니다. 적용 뒤 chaekbaki 워커가 원격을 읽어 0014 객체 일부를 저장소 파일과 맞춰 봤습니다. 함수 4개 본문, 정책 2개 조건, 제약 9개 정의의 md5가 저장소 파일을 로컬에 올린 결과와 같았습니다. 0013 이전 객체는 이때 대사하지 않았습니다.',
     },
     objectsReconciled: false,
     lastObjectReconciliation: {
@@ -854,6 +980,148 @@ export const schemaSnapshot: SchemaSnapshot = {
         '수락 때 마감한 다른 요청은 되살리지 않음',
       ],
       risks: [],
+    },
+    {
+      id: 'public.is_chat_room_member',
+      name: 'is_chat_room_member',
+      label: '채팅방 당사자 판정',
+      signature: 'public.is_chat_room_member(p_exchange_request_id uuid) → boolean',
+      migrationFile: '0014_exchange_chat.sql',
+      description:
+        '교환이 채팅방인지와 호출자가 그 방의 당사자인지 함께 판정합니다. 메시지 SELECT 정책과 mark_chat_read가 이 함수를 부릅니다.',
+      security: [
+        ...rpcSecurityBase,
+        '사용자를 인자로 받지 않고 auth.uid()로 판정',
+        '메시지 SELECT 정책이 호출자 권한으로 부르므로 authenticated에 EXECUTE가 필요함',
+      ],
+      preconditions: [
+        '오류를 내지 않고 조건이 맞으면 true, 아니면 false를 반환',
+        '교환이 존재하고 selected_book_id가 NOT NULL',
+        'auth.uid()가 requester 또는 receiver',
+      ],
+      transactionSteps: [
+        'exchange_requests에서 p_exchange_request_id 행을 찾음',
+        'selected_book_id가 있고 호출자가 당사자면 true, 아니면 false를 반환',
+      ],
+      errorCodes: [],
+      notes: [
+        '교환 상태는 보지 않음. completed, 수락 뒤 canceled 방도 당사자에게는 true',
+        'send_chat_message는 이 함수를 부르지 않고 같은 조건을 교환 행을 잠근 채 직접 검사함',
+        '직접 호출해도 호출자 자신이 당사자인지만 알 수 있음',
+      ],
+      risks: [],
+    },
+    {
+      id: 'public.send_chat_message',
+      name: 'send_chat_message',
+      label: '채팅 메시지 보내기',
+      signature:
+        'public.send_chat_message(p_exchange_request_id uuid, p_client_message_id uuid, p_body text) → public.chat_messages',
+      migrationFile: '0014_exchange_chat.sql',
+      description:
+        '진행 중인 교환의 당사자가 메시지를 보내고, 저장한 메시지 행을 돌려받습니다. 같은 client_message_id로 다시 보내면 새로 저장하지 않고 앞서 저장한 메시지를 돌려줍니다.',
+      security: [
+        ...rpcSecurityBase,
+        '보낸 사람을 인자로 받지 않고 auth.uid()로 정함. 저장 시각도 함수가 정함',
+        'chat_messages에 클라이언트 직접 INSERT 권한이 없어 보내기는 이 함수 전용',
+      ],
+      preconditions: [
+        '호출자가 인증되어 있음',
+        'p_exchange_request_id와 p_client_message_id가 NULL이 아님',
+        '교환이 존재하고 selected_book_id가 있으며 호출자가 requester 또는 receiver임',
+        "status = 'in_progress'. 다시 보낸 메시지면 이 검사 전에 저장된 메시지를 반환",
+        '앞뒤 공백을 뺀 본문이 1~1,000자',
+      ],
+      transactionSteps: [
+        '(호출자, p_client_message_id)로 저장된 메시지가 있으면 같은 방인지 확인하고 그대로 반환',
+        '교환 행을 FOR SHARE로 잠가 취소·완료 RPC와 순서를 맞춤',
+        '방·당사자 여부와 in_progress 상태를 검사',
+        '본문 앞뒤 공백을 빼고 길이를 검사',
+        'chat_messages에 INSERT. (sender_user_id, client_message_id)가 겹치면 건너뜀',
+        '동시에 들어온 같은 요청이 먼저 저장했으면 그 행을 다시 읽어 같은 방인지 확인하고 반환',
+      ],
+      errorCodes: [
+        { sqlstate: '28000', meaning: '세션 없음' },
+        { sqlstate: 'P0002', meaning: '찾을 수 없음. 없는 교환, 수락 전 교환, 당사자 아님' },
+        { sqlstate: '55000', meaning: 'in_progress 아님. 완료나 취소로 끝난 방' },
+        {
+          sqlstate: '22023',
+          meaning: '잘못된 입력. 교환·client_message_id 누락, 빈 글, 1,000자 초과, 다른 방에서 쓴 client_message_id',
+        },
+      ],
+      notes: [
+        '끝난 방에는 보낼 수 없지만 당사자는 계속 읽음',
+        '메시지 순서는 (created_at, id)',
+      ],
+      risks: [
+        'created_at은 트랜잭션 시작 시각이라, 교환 행 잠금을 기다리는 사이 상대 메시지가 먼저 저장되면 순서가 뒤바뀜. 상대가 이미 뒤쪽 메시지까지 읽었다면 그 메시지는 읽지 않은 수에 들지 않음',
+      ],
+    },
+    {
+      id: 'public.mark_chat_read',
+      name: 'mark_chat_read',
+      label: '읽음 위치 기록',
+      signature: 'public.mark_chat_read(p_exchange_request_id uuid, p_message_id uuid) → void',
+      migrationFile: '0014_exchange_chat.sql',
+      description:
+        '호출자가 방에서 어디까지 읽었는지 기록합니다. 본인 행만 쓰고, 읽음 위치는 (created_at, id) 순서로 앞으로만 옮깁니다.',
+      security: [
+        ...rpcSecurityBase,
+        '사용자를 인자로 받지 않고 auth.uid() 행만 씀',
+        'chat_read_states에 클라이언트 직접 쓰기 권한이 없어 읽음 기록은 이 함수 전용',
+      ],
+      preconditions: [
+        '호출자가 인증되어 있음',
+        'is_chat_room_member(p_exchange_request_id)가 true',
+        'p_message_id가 같은 방의 메시지',
+      ],
+      transactionSteps: [
+        'is_chat_room_member로 방·당사자 여부를 검사',
+        '메시지의 created_at을 읽으며 같은 방 메시지인지 확인',
+        'chat_read_states에 (방, 호출자) 행을 INSERT',
+        '행이 이미 있으면 새 위치가 (created_at, id) 기준으로 더 뒤일 때만 last_read_*와 updated_at을 갱신',
+      ],
+      errorCodes: [
+        { sqlstate: '28000', meaning: '세션 없음' },
+        { sqlstate: 'P0002', meaning: '찾을 수 없음. 방이 아니거나 당사자 아님' },
+        { sqlstate: '22023', meaning: '잘못된 입력. 없는 메시지 또는 다른 방의 메시지' },
+      ],
+      notes: [
+        '앞선 메시지를 넘기면 오류 없이 기존 위치를 유지',
+        '끝난 방에서도 기록할 수 있음',
+      ],
+      risks: [],
+    },
+    {
+      id: 'public.get_my_chat_room_activity',
+      name: 'get_my_chat_room_activity',
+      label: '내 채팅방 마지막 메시지와 안 읽은 수',
+      signature:
+        'public.get_my_chat_room_activity() → table(exchange_request_id uuid, last_message_id uuid, last_client_message_id uuid, last_sender_user_id uuid, last_body text, last_created_at timestamptz, unread_count integer)',
+      migrationFile: '0014_exchange_chat.sql',
+      description:
+        '메시지가 하나라도 있는 내 방마다 마지막 메시지와 읽지 않은 수를 돌려줍니다. 호출자 권한으로 돌기 때문에 메시지 SELECT 정책이 범위를 당사자인 방으로 좁힙니다.',
+      security: [
+        rpcSecurityInvoker,
+        rpcExecuteAuthenticated,
+        '범위는 함수가 아니라 chat_messages·chat_read_states의 SELECT 정책이 정함',
+      ],
+      preconditions: [
+        'authenticated 역할로 호출. anon에는 EXECUTE 권한이 없음',
+      ],
+      transactionSteps: [
+        '정책이 허락한 메시지 중 방마다 (created_at, id)가 가장 뒤인 메시지를 고름',
+        '방마다 상대가 보냈고 내 읽음 위치보다 뒤인 메시지를 셈. 읽음 기록이 없으면 상대 메시지 전부',
+        '두 결과를 방 기준으로 합치고, 읽지 않은 메시지가 없으면 0을 반환',
+      ],
+      errorCodes: [],
+      notes: [
+        '메시지가 없는 방은 결과에 없음',
+        '읽기만 하는 STABLE SQL 함수',
+      ],
+      risks: [
+        '메시지 SELECT 정책이 행마다 is_chat_room_member를 불러 chat_messages 전체를 훑음. 메시지가 많아지면 내 방을 먼저 고르는 형태로 바꿔야 함',
+      ],
     },
   ],
 };

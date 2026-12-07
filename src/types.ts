@@ -1,5 +1,5 @@
 export type TableKind = 'public' | 'external';
-export type Domain = 'identity' | 'place' | 'catalog' | 'exchange' | 'journey';
+export type Domain = 'identity' | 'place' | 'catalog' | 'exchange' | 'journey' | 'chat';
 
 export interface ForeignKeyDefinition {
   table: string;
